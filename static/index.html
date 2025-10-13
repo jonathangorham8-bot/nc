@@ -1,0 +1,442 @@
+<!doctype html>
+<html>
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NETCONF Viewer</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+            margin: 20px;
+        }
+
+        .tree {
+            font-family: monospace;
+        }
+
+        .node {
+            margin-left: 16px;
+        }
+
+        .key {
+            cursor: pointer;
+        }
+
+        .controls {
+            margin-bottom: 12px;
+        }
+
+        .error {
+            color: red
+        }
+
+        .list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .item {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 12px;
+            background: #fff;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+            display: flex;
+            align-items: center;
+            justify-content: space-between
+        }
+
+        .item .info {
+            flex: 1
+        }
+
+        .item .controls {
+            display: flex;
+            gap: 6px;
+            align-items: center
+        }
+
+        .card h3 {
+            margin: 0 0 6px 0;
+            font-size: 1rem
+        }
+
+        .card .meta {
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        .card .actions {
+            margin-top: 8px
+        }
+
+        .card button {
+            margin-right: 6px
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root"></div>
+
+    <!-- React + ReactDOM via CDN for simplicity -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <script src="https://unpkg.com/xml2js/dist/xml2js.min.js"></script>
+
+    <script>
+        const e = React.createElement
+
+        function TreeNode({ data, name }) {
+            const [open, setOpen] = React.useState(true)
+            if (data === null || data === undefined) return e('div', null, `${name}: (empty)`)
+
+            if (typeof data !== 'object') {
+                return e('div', { className: 'node' }, e('span', null, `${name}: ${String(data)}`))
+            }
+
+            return e('div', { className: 'node' },
+                e('div', null, e('span', { className: 'key', onClick: () => setOpen(!open) }, open ? '▼ ' : '▶ ', name)),
+                open && Object.keys(data).map(k => e(TreeNode, { key: k, name: k, data: data[k] }))
+            )
+        }
+
+        function App() {
+            const [config, setConfig] = React.useState(null)
+            const [loading, setLoading] = React.useState(false)
+            const [error, setError] = React.useState(null)
+            const [mock, setMock] = React.useState(true)
+            const [connections, setConnections] = React.useState([])
+            const [form, setForm] = React.useState({ name: '', host: '', port: 830, username: '', password: '', mock: true, example: '', type: 'netconf', tunnelId: null })
+            const [exampleFile, setExampleFile] = React.useState('')
+            const [examples, setExamples] = React.useState([])
+                const [tunnels, setTunnels] = React.useState([])
+                const [tunnelForm, setTunnelForm] = React.useState(null)
+            const [editingId, setEditingId] = React.useState(null)
+            const [search, setSearch] = React.useState('')
+            const [mockOnly, setMockOnly] = React.useState(false)
+            const [exampleFilter, setExampleFilter] = React.useState('')
+            const [typeFilter, setTypeFilter] = React.useState('')
+            const [hostFilter, setHostFilter] = React.useState('')
+            const [sortBy, setSortBy] = React.useState('custom') // custom | name | host | lastRun
+            const [selectedConfig, setSelectedConfig] = React.useState(null)
+            const [selectedId, setSelectedId] = React.useState(null)
+
+            async function load() {
+                setLoading(true); setError(null)
+                try {
+                    const resp = await axios.get('/api/config', { params: { mock: mock } })
+                    if (resp.data && resp.data.config) {
+                        // server already returns parsed JSON
+                        setConfig(resp.data.config)
+                    } else {
+                        setError('No config returned')
+                    }
+                } catch (e) {
+                    setError(e.message)
+                    console.error(e)
+                } finally {
+                    setLoading(false)
+                }
+            }
+
+            async function loadExample() {
+                setLoading(true); setError(null)
+                try {
+                    const r = await fetch('/' + exampleFile)
+                    const text = await r.text()
+                    // xml2js provided by CDN: window.xml2js
+                    const parser = new window.xml2js.Parser({ explicitArray: false })
+                    parser.parseString(text, (err, result) => {
+                        if (err) {
+                            setError(err.message || String(err))
+                        } else {
+                            setConfig(result)
+                        }
+                        setLoading(false)
+                    })
+                } catch (e) {
+                    setError(e.message)
+                    setLoading(false)
+                }
+            }
+
+            React.useEffect(() => { load() }, [])
+
+            React.useEffect(() => { fetchConnections(); fetchExamples() }, [])
+
+            React.useEffect(() => { fetchTunnels() }, [])
+
+            async function fetchExamples() {
+                try {
+                    const r = await axios.get('/api/examples')
+                    if (r.data && r.data.examples) {
+                        setExamples(r.data.examples)
+                        if (!exampleFile && r.data.examples.length) setExampleFile(r.data.examples[0])
+                        if (!form.example && r.data.examples.length) setForm(f => ({ ...f, example: r.data.examples[0] }))
+                    }
+                } catch (e) { console.error('fetch examples failed', e) }
+            }
+
+            async function fetchTunnels() {
+                try {
+                    const r = await axios.get('/api/tunnels')
+                    if (r.data && r.data.tunnels) setTunnels(r.data.tunnels)
+                } catch (e) { console.error('fetch tunnels failed', e) }
+            }
+
+            function editTunnel(t) {
+                setTunnelForm({ id: t.id, name: t.name, host: t.host, port: t.port, username: t.username, password: t.password || '', privateKey: t.privateKey || '' })
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+            }
+
+            async function saveTunnel() {
+                try {
+                    if (!tunnelForm || !tunnelForm.name) return alert('Tunnel name required')
+                    if (tunnelForm.id) {
+                        const r = await axios.put('/api/tunnels/' + tunnelForm.id, tunnelForm)
+                        if (r.data && r.data.tunnel) {
+                            setTunnels(prev => prev.map(x => x.id === tunnelForm.id ? r.data.tunnel : x))
+                            setTunnelForm(null)
+                        }
+                    } else {
+                        const r = await axios.post('/api/tunnels', tunnelForm)
+                        if (r.data && r.data.tunnel) {
+                            setTunnels(prev => [...prev, r.data.tunnel])
+                            setTunnelForm(null)
+                        }
+                    }
+                } catch (e) { console.error('save tunnel failed', e); alert('Save tunnel failed: ' + (e.message || e)) }
+            }
+
+            async function deleteTunnel(id) {
+                if (!confirm('Delete this tunnel?')) return
+                try {
+                    await axios.delete('/api/tunnels/' + id)
+                    setTunnels(prev => prev.filter(t => t.id !== id))
+                    // clear selection if it was the one in form
+                    if (tunnelForm && tunnelForm.id === id) setTunnelForm(null)
+                } catch (e) { console.error('delete tunnel failed', e); alert('Delete failed: ' + (e.message || e)) }
+            }
+
+            async function fetchConnections() {
+                try {
+                    const r = await axios.get('/api/connections')
+                    if (r.data && r.data.connections) setConnections(r.data.connections)
+                } catch (e) { console.error(e) }
+            }
+
+            async function saveConnection() {
+                try {
+                    if (editingId) {
+                        const r = await axios.put('/api/connections/' + editingId, form)
+                        if (r.data && r.data.connection) {
+                            setConnections(prev => prev.map(c => c.id === editingId ? r.data.connection : c))
+                            setEditingId(null)
+                            setForm({ name: '', host: '', port: 830, username: '', password: '', mock: true, example: '', type: 'netconf', tunnelId: null })
+                        }
+                    } else {
+                        const r = await axios.post('/api/connections', form)
+                                        if (r.data && r.data.connection) {
+                                        setConnections(prev => [...prev, r.data.connection])
+                                        setForm({ name: '', host: '', port: 830, username: '', password: '', mock: true, example: '', type: 'netconf', tunnelId: null })
+                                    }
+                    }
+                } catch (e) { console.error(e); alert('Save failed: ' + e.message) }
+            }
+
+            function startEdit(c) {
+                    setEditingId(c.id)
+                    setForm({ name: c.name || '', host: c.host || '', port: c.port || 830, username: c.username || '', password: c.password || '', mock: !!c.mock, example: c.example || '', type: c.type || 'netconf', tunnelId: c.tunnelId || null })
+                    window.scrollTo({ top: 0, behavior: 'smooth' })
+                }
+
+            function cancelEdit() {
+                setEditingId(null)
+                setForm({ name: '', host: '', port: 830, username: '', password: '', mock: true, example: '', type: 'netconf' })
+            }
+
+            async function deleteConnection(id) {
+                if (!confirm('Delete this connection?')) return
+                try {
+                    await axios.delete('/api/connections/' + id)
+                    setConnections(prev => prev.filter(c => c.id !== id))
+                } catch (e) { console.error(e); alert('Delete failed: ' + e.message) }
+            }
+
+            async function runConnection(id) {
+                setLoading(true); setError(null)
+                try {
+                    const r = await axios.post('/api/run/' + id)
+                    if (r.data && r.data.config) setConfig(r.data.config)
+                    else setError('No config returned')
+                } catch (e) { setError(e.message); console.error(e) }
+                setLoading(false)
+            }
+
+            async function fetchSavedConfig(id) {
+                setLoading(true); setError(null)
+                try {
+                    const r = await axios.get('/api/connections/' + id + '/config')
+                    if (r.data && r.data.config) {
+                        setSelectedConfig(r.data.config)
+                        setSelectedId(id)
+                    } else {
+                        setSelectedConfig(null)
+                        setSelectedId(null)
+                        setError('No saved config')
+                    }
+                } catch (e) {
+                    setSelectedConfig(null)
+                    setSelectedId(null)
+                    setError(e.response && e.response.data && e.response.data.error ? e.response.data.error : e.message)
+                }
+                setLoading(false)
+            }
+
+            // reorder/moveUp/moveDown removed - ordering is either custom via server or via sort
+
+            // Derived and sorted/filtered list
+            function displayedConnections() {
+                let list = [...connections]
+                if (search) {
+                    const s = search.toLowerCase()
+                    list = list.filter(c => (c.name || '').toLowerCase().includes(s) || (c.host || '').toLowerCase().includes(s))
+                }
+                if (mockOnly) list = list.filter(c => !!c.mock)
+                if (exampleFilter) list = list.filter(c => c.example === exampleFilter)
+                if (typeFilter) list = list.filter(c => (c.type || 'netconf') === typeFilter)
+                if (hostFilter) list = list.filter(c => (c.host || '').toLowerCase().includes(hostFilter.toLowerCase()))
+
+                if (sortBy === 'name') list.sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+                else if (sortBy === 'host') list.sort((a, b) => (a.host || '').localeCompare(b.host || ''))
+                else if (sortBy === 'lastRun') list.sort((a, b) => {
+                    const ta = a.lastRunTime ? new Date(a.lastRunTime).getTime() : 0
+                    const tb = b.lastRunTime ? new Date(b.lastRunTime).getTime() : 0
+                    return tb - ta
+                })
+                return list
+            }
+
+            async function applySortAsOrder() {
+                const list = displayedConnections()
+                // Previously this called the server reorder endpoint. That endpoint remains,
+                // but client-side move up/down behavior was removed per request.
+                // We still refresh the view from current client state.
+                // If you want to persist sort order server-side, we can re-enable a call here.
+                setConnections(list)
+            }
+
+            // small helpers for table styles
+            function thStyle() { return { textAlign: 'left', padding: '8px', cursor: 'pointer', background: '#fafafa', borderBottom: '1px solid #eee' } }
+            function tdStyle() { return { padding: '8px', verticalAlign: 'top' } }
+
+            return e('div', null,
+                e('h1', null, 'NETCONF Viewer'),
+
+                e('section', null,
+                    e('h2', null, 'Credentials:'),
+                    e('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } },
+                        e('input', { placeholder: 'Username', value: form.username, onChange: (e) => setForm({ ...form, username: e.target.value }) }),
+                        e('input', { placeholder: 'Password', type: 'password', value: form.password, onChange: (e) => setForm({ ...form, password: e.target.value }) })
+                    ),
+                    e('h2', null, 'Edit Connections'),
+                    e('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } },
+                        e('input', { placeholder: 'Name', value: form.name, onChange: (e) => setForm({ ...form, name: e.target.value }) }),
+                        e('input', { placeholder: 'Host', value: form.host, onChange: (e) => setForm({ ...form, host: e.target.value }) }),
+                        e('input', { placeholder: 'Port', value: form.port, onChange: (e) => setForm({ ...form, port: Number(e.target.value) }), style: { width: 72 } }),
+                        e('select', { value: form.type, onChange: (e) => setForm({ ...form, type: e.target.value }) }, e('option', { value: 'netconf' }, 'NETCONF'), e('option', { value: 'cli' }, 'CLI')),
+                                                examples.length ? e('select', { value: form.example, onChange: (e) => setForm({ ...form, example: e.target.value }) }, examples.map(x => e('option', { key: x, value: x }, x))) : e('input', { placeholder: 'Example file (when mock)', value: form.example, onChange: (e) => setForm({ ...form, example: e.target.value }) }),
+                                                                        e('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                                                                            e('small', null, 'Tunnel:'),
+                                                                            e('select', { value: form.tunnelId || '', onChange: (e) => setForm({ ...form, tunnelId: e.target.value || null }) }, e('option', { value: '' }, '(none)'), tunnels.map(t => e('option', { key: t.id, value: t.id }, t.name)))
+                                                                        ),
+                                                e('label', null, e('input', { type: 'checkbox', checked: form.mock, onChange: (e) => setForm({ ...form, mock: e.target.checked }) }), ' Mock'),
+                        e('button', { onClick: saveConnection }, 'Save'),
+                        editingId ? e('button', { onClick: cancelEdit }, 'Cancel') : null
+                    ),
+                        e('h2', null, 'Connections'),
+
+                        // Tunnel management UI
+                        e('div', { style: { marginTop: 12, padding: 8, border: '1px solid #eee', borderRadius: 6, background: '#fbfbfb' } },
+                            e('h3', null, 'Tunnels'),
+                            e('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } },
+                                e('input', { placeholder: 'Tunnel name', value: (tunnelForm && tunnelForm.name) || '', onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), name: ev.target.value }) }),
+                                e('input', { placeholder: 'Host', value: (tunnelForm && tunnelForm.host) || '', onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), host: ev.target.value }) }),
+                                e('input', { placeholder: 'Port', style: { width: 80 }, value: (tunnelForm && tunnelForm.port) || 22, onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), port: Number(ev.target.value) }) }),
+                                e('input', { placeholder: 'Username', value: (tunnelForm && tunnelForm.username) || '', onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), username: ev.target.value }) }),
+                                e('input', { placeholder: 'Password', type: 'password', value: (tunnelForm && tunnelForm.password) || '', onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), password: ev.target.value }) }),
+                                e('button', { onClick: () => saveTunnel() }, 'Save')
+                            ),
+                            e('div', null, e('small', null, 'Or paste a private key below (PEM format):')),
+                            e('div', null, e('textarea', { rows: 4, style: { width: '100%', fontFamily: 'monospace' }, value: (tunnelForm && tunnelForm.privateKey) || '', onChange: (ev) => setTunnelForm({ ...(tunnelForm || {}), privateKey: ev.target.value }) })),
+                            e('div', { style: { marginTop: 8 } },
+                                e('table', { style: { width: '100%', borderCollapse: 'collapse' } },
+                                    e('thead', null, e('tr', null, e('th', { style: thStyle() }, 'Name'), e('th', { style: thStyle() }, 'Host'), e('th', { style: thStyle() }, 'User'), e('th', { style: thStyle() }, 'Actions'))),
+                                    e('tbody', null, tunnels.map(t => e('tr', { key: t.id, style: { borderTop: '1px solid #eee' } },
+                                        e('td', { style: tdStyle() }, t.name),
+                                        e('td', { style: tdStyle() }, `${t.host || '\u2014'}:${t.port || 22}`),
+                                        e('td', { style: tdStyle() }, t.username || ''),
+                                        e('td', { style: tdStyle() }, e('button', { onClick: () => editTunnel(t) }, 'Edit'), e('button', { onClick: () => deleteTunnel(t.id), style: { marginLeft: 6 } }, 'Delete'))
+                                    )))
+                                )
+                            )
+                        ),
+
+                    (function () {
+                        const list = displayedConnections()
+                        return e('div', null,
+                            e('table', { style: { width: '100%', borderCollapse: 'collapse' } },
+                                e('thead', null,
+                                    e('tr', null,
+                                        e('th', { style: thStyle(), onClick: () => setSortBy('name') },
+                                            'Name', e('div', null, e('input', { placeholder: 'Filter name', value: search, onChange: (e) => setSearch(e.target.value) }))
+                                        ),
+                                        e('th', { style: thStyle(), onClick: () => setSortBy('type') },
+                                            'Type', e('div', null, e('select', { value: typeFilter, onChange: (e) => setTypeFilter(e.target.value) }, e('option', { value: '' }, 'All'), e('option', { value: 'netconf' }, 'NETCONF'), e('option', { value: 'cli' }, 'CLI')))
+                                        ),
+                                        e('th', { style: thStyle(), onClick: () => setSortBy('host') },
+                                            'Host:Port', e('div', null, e('input', { placeholder: 'Filter host', value: hostFilter, onChange: (e) => setHostFilter(e.target.value) }))
+                                        ),
+                                        e('th', { style: thStyle() },
+                                            'Example', e('div', null, e('select', { value: exampleFilter, onChange: (e) => setExampleFilter(e.target.value) }, e('option', { value: '' }, 'All'), examples.map(x => e('option', { key: x, value: x }, x))))
+                                        ),
+                                        e('th', { style: thStyle(), onClick: () => setSortBy('lastRun') }, 'Last Run'),
+                                        e('th', { style: thStyle() }, 'Actions')
+                                    )
+                                ),
+                                e('tbody', null, list.map((c) => {
+                                    const origIdx = connections.findIndex(x => x.id === c.id)
+                                    const disableMoves = sortBy !== 'custom'
+                                    return e('tr', { key: c.id, style: Object.assign({ borderTop: '1px solid #eee', cursor: 'pointer' }, selectedId === c.id ? { background: '#f5faff' } : {}), onClick: () => fetchSavedConfig(c.id) },
+                                        e('td', { style: tdStyle() }, c.name),
+                                        e('td', { style: tdStyle() }, c.type || 'netconf'),
+                                        e('td', { style: tdStyle() }, `${c.host || '—'}:${c.port || '—'}`),
+                                        e('td', { style: tdStyle() }, c.example || ''),
+                                        e('td', { style: tdStyle() }, c.lastRunTime ? new Date(c.lastRunTime).toLocaleString() : ''),
+                                        e('td', { style: tdStyle() },
+                                            e('button', { onClick: (ev) => { ev.stopPropagation(); runConnection(c.id) } }, 'Run'),
+                                            e('button', { onClick: (ev) => { ev.stopPropagation(); startEdit(c) }, style: { marginLeft: 6 } }, 'Edit'),
+                                            e('button', { onClick: (ev) => { ev.stopPropagation(); deleteConnection(c.id) }, style: { marginLeft: 6 } }, 'Delete')
+                                        )
+                                    )
+                                }))
+                            )
+                        )
+                    })()
+                ),
+                loading && e('div', null, 'Loading...'),
+                error && e('div', { className: 'error' }, error),
+                selectedConfig ? e('div', { style: { marginTop: 12 } }, e('h3', null, `Saved config for ${selectedId}`), e('div', { className: 'tree' }, e(TreeNode, { name: 'savedConfig', data: selectedConfig }))) : null,
+                config && e('div', { style: { marginTop: 12 } }, e('h3', null, 'Latest run / example'), e('div', { className: 'tree' }, e(TreeNode, { name: 'config', data: config }))))
+            }
+        
+
+        ReactDOM.createRoot(document.getElementById('root')).render(e(App))
+    </script>
+</body>
+
+</html>
